@@ -154,6 +154,10 @@ rather than from the TRO it is checking. Three things to know:
   the directory keeps publishing the old key. Check after any deploy with
   `gpg --auto-key-locate clear,wkd,nodefault --locate-external-keys editors@$domain`.
 
+Every other path on that host, `/` included, is a 302 to `${DOCS_URL}docs/keys/`
+(SIVACOR/documentation#45), so a person who follows the host name lands on the key's
+documentation rather than nginx's welcome page. `DOCS_URL` must therefore end in `/`.
+
 ## Docker socket access — the host's GID, discovered at deploy time
 
 `local_worker` is the one Swarm service that needs the docker socket, and it gets it

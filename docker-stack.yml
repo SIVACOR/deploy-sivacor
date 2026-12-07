@@ -478,12 +478,28 @@ services:
       replicas: 1
       labels:
         - "traefik.enable=true"
-        - "traefik.http.routers.openpgpkey.rule=Host(`openpgpkey.${domain}`)"
+        - "traefik.http.routers.openpgpkey.rule=Host(`openpgpkey.${domain}`) && PathPrefix(`/.well-known/openpgpkey/`)"
         - "traefik.http.routers.openpgpkey.entrypoints=https"
         - "traefik.http.routers.openpgpkey.tls=true"
         - "traefik.http.routers.openpgpkey.middlewares=openpgpkey-headers"
         - "traefik.http.middlewares.openpgpkey-headers.headers.customresponseheaders.Access-Control-Allow-Origin=*"
         - "traefik.http.services.openpgpkey.loadbalancer.server.port=80"
+        # Anything outside the directory -- in practice a person who clicked
+        # the host name on the docs' keys page -- goes to that page instead of
+        # nginx's welcome page (SIVACOR/documentation#45). gpg only ever asks
+        # under /.well-known/openpgpkey/, so this cannot change what it gets.
+        # Explicit priorities: the default is rule length, which happens to
+        # favour the router above, but nothing should rest on that.
+        - "traefik.http.routers.openpgpkey.priority=20"
+        - "traefik.http.routers.openpgpkey-landing.rule=Host(`openpgpkey.${domain}`)"
+        - "traefik.http.routers.openpgpkey-landing.priority=10"
+        - "traefik.http.routers.openpgpkey-landing.entrypoints=https"
+        - "traefik.http.routers.openpgpkey-landing.tls=true"
+        - "traefik.http.routers.openpgpkey-landing.service=openpgpkey"
+        - "traefik.http.routers.openpgpkey-landing.middlewares=openpgpkey-landing-redirect"
+        - "traefik.http.middlewares.openpgpkey-landing-redirect.redirectregex.regex=^(.*)"
+        - "traefik.http.middlewares.openpgpkey-landing-redirect.redirectregex.replacement=${DOCS_URL:-https://docs.sivacor.org/}docs/keys/"
+        - "traefik.http.middlewares.openpgpkey-landing-redirect.redirectregex.permanent=false"
         - "traefik.swarm.network=wt_proxy"
       # Bind mount from this node, which is where `make wkd` writes.
       placement:
