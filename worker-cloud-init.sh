@@ -173,10 +173,26 @@ export DEBIAN_FRONTEND=noninteractive
 # sat ACTIVE absorbing a submission's worth of controller capacity until the 30 h
 # max-lifetime sweep. `DPkg::Lock::Timeout` (apt >= 2.0) makes apt block instead.
 APT_LOCK_WAIT="-o DPkg::Lock::Timeout=600"
+# NO SERVICE RESTARTS FROM APT. noble's needrestart runs in mode 'a' from the apt
+# hook and exempts only ^docker, so when unattended-upgrades updated a library
+# /usr/bin/docker loads, it restarted sivacor-worker.service under live runs: new
+# celery, orphan sweep kills the analysis, idle poweroff. Three runs on 2026-12-10,
+# one 46 h old. 'l' = list only, and it also binds a u-u run already in flight
+# (each needrestart invocation reads its config). Masking the timers ends the daily
+# 06:00-07:00 UTC run; Persistent=true also fired it minutes after boot. Do NOT stop
+# apt-daily-upgrade.service itself: killing it mid-dpkg half-configures a package.
+# development_notes/incidents/2026-12-10-needrestart-kills-run.md
+mkdir -p /etc/needrestart/conf.d
+echo "\$nrconf{restart} = 'l';" > /etc/needrestart/conf.d/50-sivacor.conf
+systemctl mask --now apt-daily.timer apt-daily-upgrade.timer \
+  || echo "=== WARNING: could not mask apt timers; unattended-upgrades stays armed ==="
 apt-get $APT_LOCK_WAIT update -q
 # No gnupg: since tro-utils 0.4.6 the keyring is only touched when signing, and
 # signing runs on the manager. A worker needs no key material and no gpg binary.
 apt-get $APT_LOCK_WAIT install -y -q docker.io redis-tools ca-certificates curl jq
+# An upgrade of these replaces the runtime under a live run whatever needrestart
+# says (2026-09-11 incident, open item 9).
+apt-mark hold docker.io containerd runc
 systemctl enable --now docker
 
 # ---- docker GID: differs per VM, so discover rather than hardcode ---------
