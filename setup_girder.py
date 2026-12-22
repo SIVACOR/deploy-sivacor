@@ -294,6 +294,35 @@ if os.environ.get("SIVACOR_IMAGE_TAGS_URL"):
 if os.environ.get("DOCS_URL"):
     settings.append({"key": "sivacor.docs_url", "value": os.environ["DOCS_URL"]})
 
+# Girder's half of the MCP server, seeded when its overlay is on (SIVACOR_MCP_IMAGE,
+# docker-stack.mcp.yml). The resource server URL must equal the service's MCP_URL
+# exactly. oauth.allowed_redirects is here because sign-in through MCP comes back
+# through Girder's own /api/v1/mcp_auth/continue/, and once the list is non-empty
+# every redirect outside it is refused; the entries mirror core.cors.allow_origin
+# above, plus Girder's own origin for that return trip.
+#
+# mcp_auth.enabled is deliberately NOT seeded. Opening sign-in is its own decision,
+# taken after the privacy policy says what an AI assistant receives (12-P5 in
+# development_notes/12_mcp_server_plan.md); until then the plugin refuses every
+# client, whatever runs at mcp.$domain.
+if os.environ.get("SIVACOR_MCP_IMAGE"):
+    print("--- seeding MCP authorization settings; mcp_auth.enabled left off ---")
+    settings += [
+        {"key": "mcp_auth.issuer", "value": f"https://girder.{domain}"},
+        {
+            "key": "mcp_auth.resource_servers",
+            "value": [{"url": f"https://mcp.{domain}/mcp", "name": "SIVACOR"}],
+        },
+        {
+            "key": "oauth.allowed_redirects",
+            "value": [
+                f"https://submit.{domain}",
+                "http://localhost:4200",
+                f"https://girder.{domain}",
+            ],
+        },
+    ]
+
 # An unset .env variable is left out rather than sent as null, so the setting
 # keeps the plugin's default and the read-back below has something definite to
 # compare. Named, never valued: some of these are secrets.

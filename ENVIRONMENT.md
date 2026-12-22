@@ -57,6 +57,7 @@ existing `.env` needs none of them.
 | `TRAEFIK_LOG_LEVEL` | `INFO` | Traefik's own default is `ERROR`, which makes certificate problems invisible. Use `DEBUG` to see lego's DNS-01 challenge steps when a cert is not appearing. Passed as a CLI flag because `traefik/config.yml` is a bind mount and is never interpolated. |
 | `DOCS_URL` | `https://docs.sivacor.org/` | Where the apex host redirects. Also seeds `sivacor.docs_url`, the docs link in mail, **on first setup only** and only if set. Change the redirect later and the mail link stays where it was: that one goes through the settings API. |
 | `FEEDBACK_URL` | the Qualtrics form | Where `feedback.$domain` redirects. |
+| `SIVACOR_MCP_IMAGE` | unset (**off**) | The MCP server's image, and its switch: set, `make dev` merges `docker-stack.mcp.yml` and runs `wt_mcp` at `https://mcp.$domain/mcp`. Pin a digest (`docker.io/xarthisius/sivacor-mcp@sha256:…`). No image is published by CI, so there is no default to fall back on. **Running the service opens nothing**: sign-in is Girder's `mcp_auth.enabled`. Unsetting it later does not remove a running `wt_mcp` (no `--prune`). See *MCP server* below. |
 | `SIVACOR_AUTOSCALING` | unset (**off**) | Any non-empty value makes `make dev` merge `docker-stack.autoscaler.yml` and run the fleet controller. Off, the stack needs no OpenStack credentials at all. |
 | `OS_CLOUD` | — | Entry in `clouds.yaml`. **Required when `SIVACOR_AUTOSCALING` is set**, unused otherwise. |
 | `SIVACOR_MANAGER_TENANT_IP` | discovered | Manager's tenant address, **not** its floating IP — written into worker user-data. The Makefile derives it like `docker_group`; an explicit value wins. Only consulted with `SIVACOR_AUTOSCALING`. |
@@ -350,7 +351,7 @@ where it differs (`girder_sivacor/settings.py` is the authority for defaults).
 | `sivacor.support_email` | [`support@sivacor.org`] (added after the 2026-08-22 read) | Where researcher-facing messages, mail and the web UI's Contact Support send people. **Public**: served unauthenticated by `GET /system/public_settings`, which is how the UI reads it. Deliberately separate from `core.contact_email_address`, which `GIRDER_ADMIN_EMAIL` pins as the mail *sender*. Seeded from `SIVACOR_SUPPORT_EMAIL` on first setup only, and only if that is set. |
 | `sivacor.docs_url` | did not exist (added by girder-sivacor#160) | The documentation link in the three researcher mail templates and in the admin alert mails. Defaults to `https://docs.sivacor.org`, the URL that used to be hardcoded, so an upgrade changes nothing. A setting rather than derived from `$domain`, because there is one docs site and a test stack has none of its own. Must be an http(s) URL with a host; blank is refused. **Public**, like `support_email`. Seeded from `DOCS_URL` on first setup only, and only if that is set. |
 | `sivacor.pseudonym_salt` | generated on first use (added after the 2026-08-22 read) | HMAC key for the pseudonyms a redacted chain job carries in place of a user id. **A secret** in the same class as `tro_gpg_passphrase`: never log, export or copy it. Never rotate it either, because that splits every cohort in two. **Deleting it is the kill switch**: every pseudonym ever written becomes unlinkable. |
-| `sivacor.submission_collection_name` | `Submissions` | Collection holding submission folders. Renaming it orphans every existing submission. |
+| `sivacor.submission_collection_name` | `Submissions` | Collection holding submission folders. Renaming it orphans every existing submission. **Public since girder-sivacor#188**: the MCP server and the editor CLI find submission folders under it. |
 
 **Write them as a urlencoded form, never as JSON.**
 
@@ -630,6 +631,88 @@ bug that caused one, and a silent sweep is indistinguishable from a leak nobody 
 `volume GB N+D > M`, never `max_instances` — the misattribution fixed on 2026-08-20 in
 its original two dimensions. It is head-of-line by design (S7): a submission that does
 not fit holds the line rather than being skipped, because skipping starves it.
+
+## MCP server — researchers' own submissions from an AI assistant
+
+`wt_mcp` lets a researcher drive **their own** submissions from an MCP client (Claude,
+the MCP Inspector): list images and limits, submit a package uploaded in the web UI,
+watch it, cancel it, read its logs and signed TRO. Every tool calls Girder as the
+signed-in user, with an OAuth token Girder's `mcp_auth` plugin issued, so it can do
+nothing the web UI could not. It cannot delete a submission, set secrets, or return a
+TRO's HMAC key. Design: `12_mcp_server_plan.md` in development_notes; the server is
+`sivacor.mcp` in sivacor-editor-tools.
+
+**Two switches, and the order matters.**
+
+1. **The service** — `SIVACOR_MCP_IMAGE` in `.env`, then `make dev`. Safe on its own:
+   with sign-in closed, no client can obtain a token, and every request is refused.
+2. **Sign-in** — the Girder setting `mcp_auth.enabled`. **Off by default and not
+   seeded by `setup_girder.py`.** Turn it on only after the published privacy policy says
+   what an AI assistant receives (12-P5 in the plan: §2, §5, §6 and §9 of the policy, with
+   the banner §11 promises).
+
+**What it needs from the backend image.** `GIRDER_SIVACOR_IMAGE` must carry
+`girder-mcp-auth` (girder-sivacor#186, which also raises Girder to ≥ 5.0.25). The
+per-user hourly submit limit (#187) and the published collection name (#188) are
+needed as well. The first build with all three is `sha-b3ac986`,
+`docker.io/xarthisius/girder-sivacor@sha256:f56b31c6dd3d919b3c978459b539b3c763e0bd4857980bc44da406c647f66b73`,
+checked on 2026-12-22 to contain Girder 5.0.27 and `girder-mcp-auth` 0.2.0 with its web
+client built. **Moving that pin is a whole-backend release**, not an MCP change: it ships
+everything merged since the current pin. With `mcp_auth.enabled` off, the plugin is
+inert.
+
+**The image.** Build it from a sivacor-editor-tools checkout and push it yourself. Then pin
+the digest the push prints:
+
+```sh
+docker build -t xarthisius/sivacor-mcp:sha-$(git rev-parse --short HEAD) .
+docker push xarthisius/sivacor-mcp:sha-$(git rev-parse --short HEAD)
+# -> export SIVACOR_MCP_IMAGE=docker.io/xarthisius/sivacor-mcp@sha256:...
+```
+
+**Girder settings on an existing deployment.** `setup_girder.py` seeds the first three
+below only on a new database, and only when `SIVACOR_MCP_IMAGE` is set. Production
+takes them by hand, with the `get`/`set_` helpers from *Girder settings* above:
+
+```sh
+get oauth.allowed_redirects            # READ THIS FIRST -- see below
+set_ mcp_auth.issuer https://girder.$domain
+set_ mcp_auth.resource_servers "[{\"url\": \"https://mcp.$domain/mcp\", \"name\": \"SIVACOR\"}]"
+set_ oauth.allowed_redirects "[\"https://submit.$domain\", \"http://localhost:4200\", \"https://girder.$domain\"]"
+get mcp_auth.issuer; get mcp_auth.resource_servers; get oauth.allowed_redirects
+# later, as its own step, once the privacy policy is live:
+set_ mcp_auth.enabled true
+```
+
+| Setting | Value | Why |
+|---|---|---|
+| `mcp_auth.issuer` | `https://girder.$domain` | The OAuth issuer, a bare origin. Must equal the service's `GIRDER_URL`. |
+| `mcp_auth.resource_servers` | `[{url: https://mcp.$domain/mcp, name: SIVACOR}]` | **Exactly** the service's `MCP_URL`, as users type it. A mismatch is `invalid_target`, which claude.ai shows only as *couldn't finish connecting*. |
+| `oauth.allowed_redirects` | submit UI, `localhost:4200`, Girder | MCP sign-in returns through `https://girder.$domain/api/v1/mcp_auth/continue/`. **Read the current value first.** If it is non-empty and lacks Girder's origin, MCP sign-in through Globus is refused. If it is **empty**, sign-in works, but every OAuth redirect on the site is open. Setting it closes that, and a missing entry then breaks the researchers' own login. So **log in through the submit UI immediately after setting it**, and put back the old value if that fails. |
+| `mcp_auth.enabled` | `true`, last | Turning it **off later revokes nothing**: access tokens already issued keep working against the API for up to an hour (their lifetime). To cut clients off at once, revoke their grants on the plugin's admin page as well. |
+| `mcp_auth.proxy_count` | leave at 1 | Traefik is the one proxy in front of Girder. The plugin's admin page warns if what it sees disagrees. |
+| `mcp_auth.client_hosts` | leave empty | Any client may register; the consent screen is the gate. Restricting it to `claude.ai` also disables dynamic client registration, which the Inspector and Claude Code need. |
+| `mcp_auth.allow_admins` | leave false | **Administrators cannot sign in through MCP**, by design. Test as an ordinary account. |
+
+**Checking it.** These need no token:
+
+```sh
+docker service ps wt_mcp                      # 1/1, no restarts
+curl -s https://mcp.$domain/.well-known/oauth-protected-resource/mcp   # names https://girder.$domain and the `sivacor` scope
+```
+
+Then, once sign-in is on, run the 12-P4 matrix from the plan as a non-admin account. It covers
+connect, consent, `list_images`, submit, `get_status`, `cancel`, `get_artifacts`, refresh
+and revoke.
+
+**Turning it off.**
+- **Sign-in:** `set_ mcp_auth.enabled false`, and revoke grants if it has to be immediate.
+- **The service:** remove `SIVACOR_MCP_IMAGE` from `.env` **and**
+  `docker service rm wt_mcp`. `make dev` deploys without `--prune`, so it never removes a
+  service by itself.
+
+**Never scale `wt_mcp` above 1.** The MCP SDK keeps sessions in process memory, and
+Traefik has no sticky sessions here.
 
 ## The autoscaler
 

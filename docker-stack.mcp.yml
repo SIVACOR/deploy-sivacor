@@ -1,0 +1,59 @@
+# MCP server overlay -- merged on top of docker-stack.yml, never deployed alone.
+#
+#   docker stack config --compose-file docker-stack.yml \
+#                       --compose-file docker-stack.mcp.yml | docker stack deploy ...
+#
+# `make dev` adds this file only when SIVACOR_MCP_IMAGE is set in .env. That one
+# variable is both the switch and the pin: there is no published default image to
+# fall back on, so a deployment that never sets it never runs this service.
+#
+# SIVACOR's MCP server lets a researcher drive their OWN submissions from an MCP
+# client (Claude, the MCP Inspector): list images and limits, submit an uploaded
+# package, watch it, cancel it, read its results. Built from sivacor-editor-tools'
+# Dockerfile (`sivacor.mcp`). Its design and production checklist are 12-P5 in
+# development_notes/12_mcp_server_plan.md; ENVIRONMENT.md's "MCP server" section is
+# the runbook, including the Girder settings this service is useless without.
+#
+# Running the service does NOT open MCP sign-in. That is Girder's setting
+# `mcp_auth.enabled`, off by default; until it is on, no client can get a token and
+# every tool call is refused at the door.
+#
+# The `proxy` network is defined in docker-stack.yml; this file relies on the merge
+# and must not redeclare it.
+
+services:
+  mcp:
+    image: ${SIVACOR_MCP_IMAGE:?SIVACOR_MCP_IMAGE must be set}
+    networks:
+      - proxy
+    environment:
+      # The OAuth issuer, which clients compare against the authorization server's
+      # metadata, so it is the PUBLIC origin -- exactly mcp_auth.issuer.
+      - GIRDER_URL=https://girder.${domain}
+      # Every API call and every token introspection goes here instead: in-network,
+      # so this container needs no route to the public name (no extra_hosts).
+      - GIRDER_API_URL=http://girder:8080/api/v1
+      # Must match an entry of mcp_auth.resource_servers EXACTLY, as users type it.
+      # A mismatch is `invalid_target`, which claude.ai reports only as "couldn't
+      # finish connecting". Its path is the one the server serves MCP on; its port
+      # is the proxy's, which is why the listen port is PORT (default 8000), not
+      # read from here.
+      - MCP_URL=https://mcp.${domain}/mcp
+    deploy:
+      # Must stay at 1: the MCP SDK keeps streamable-HTTP sessions in process
+      # memory, and Traefik is not configured for sticky sessions, so a second
+      # replica would answer half of a session's requests with "unknown session".
+      # Nothing else here is stateful -- the per-user submit limit is Girder's
+      # (girder-sivacor#187), not this process's.
+      replicas: 1
+      labels:
+        - "traefik.enable=true"
+        - "traefik.swarm.network=wt_proxy"
+        # Served from the stack's wildcard certificate (main=${domain},
+        # sans=*.${domain}, requested by the girder router), so no cert of its own.
+        # DNS: covered by a *.${domain} record; without one, add mcp.${domain}.
+        - "traefik.http.routers.mcp.rule=Host(`mcp.${domain}`)"
+        - "traefik.http.routers.mcp.entrypoints=https"
+        - "traefik.http.routers.mcp.tls=true"
+        - "traefik.http.services.mcp.loadbalancer.server.port=8000"
+        - "traefik.http.services.mcp.loadbalancer.passhostheader=true"
