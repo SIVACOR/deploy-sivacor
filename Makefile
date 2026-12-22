@@ -133,6 +133,11 @@ services: dirs wkd
 # defaulted inside the compose file because compose interpolation does not nest
 # (`${A:-${B}}` is not portable), and set here rather than left to `.env` so a host that
 # forgets the line still gets a distinct namespace instead of a shared one.
+# SIVACOR_MCP_IMAGE is the MCP server's switch as well as its pin, the way
+# SIVACOR_AUTOSCALING is the fleet's: set, docker-stack.mcp.yml is merged; unset, it is
+# not. Unsetting it later does NOT remove a running wt_mcp -- `docker stack deploy`
+# without --prune leaves services absent from the file alone -- so turning it off is
+# `docker service rm wt_mcp` (ENVIRONMENT.md, "MCP server").
 dev: services
 	. ./.env && export docker_group="$${docker_group:-$$(getent group docker | cut -d: -f3)}" && \
 	  export SIVACOR_MANAGER_TENANT_IP="$${SIVACOR_MANAGER_TENANT_IP:-$$(ip -4 route get 1.1.1.1 | awk '{for(i=1;i<=NF;i++) if($$i=="src") {print $$(i+1); exit}}')}" && \
@@ -149,10 +154,18 @@ dev: services
 	  else \
 	    echo "--- autoscaling: off (set SIVACOR_AUTOSCALING=1 in .env to enable) ---"; \
 	  fi; \
+	  mcp=""; \
+	  if [ -n "$${SIVACOR_MCP_IMAGE:-}" ]; then \
+	    mcp="--compose-file docker-stack.mcp.yml"; \
+	    echo "--- MCP server: ON at https://mcp.$${domain}/mcp, image $${SIVACOR_MCP_IMAGE} ---"; \
+	    echo "--- (sign-in stays closed until Girder's mcp_auth.enabled; see ENVIRONMENT.md) ---"; \
+	  else \
+	    echo "--- MCP server: off (set SIVACOR_MCP_IMAGE in .env to enable) ---"; \
+	  fi; \
 	  echo "--- docker group on this host: $${docker_group} ---" && \
 	  echo "--- manager tenant ip: $${SIVACOR_MANAGER_TENANT_IP} ---" && \
 	  echo "--- manager queues: $${SIVACOR_MANAGER_QUEUES} ---" && \
-	  docker stack config --compose-file docker-stack.yml $${autoscaler} | docker stack deploy --compose-file - wt
+	  docker stack config --compose-file docker-stack.yml $${autoscaler} $${mcp} | docker stack deploy --compose-file - wt
 	cid=$$(docker ps --filter=name=wt_girder -q);
 	while [ -z $${cid} ] ; do \
 		  echo $${cid} ; \
